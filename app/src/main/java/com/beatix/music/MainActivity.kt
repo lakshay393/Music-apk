@@ -752,7 +752,7 @@ fun HomeScreen(
                     )
                     else -> LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         itemsIndexed(trending.take(10)) { i, track ->
-                            StaggeredItem(i) { TrendCard(track) { onPlay(i) } }
+                            TrendCard(track) { onPlay(i) }
                         }
                     }
                 }
@@ -767,10 +767,8 @@ fun HomeScreen(
                 item { ShimmerList(5) }
             }
             itemsIndexed(trending) { i, track ->
-                StaggeredItem(i) {
-                    TrackRow(track, number = i + 1, trailing = { AddButton { onAdd(track) } }) {
-                        onPlay(i)
-                    }
+                TrackRow(track, number = i + 1, trailing = { AddButton { onAdd(track) } }) {
+                    onPlay(i)
                 }
             }
         }
@@ -788,7 +786,7 @@ fun HeroCard(track: Track?, onPlay: () -> Unit) {
             .background(Card)
     ) {
         AsyncImage(
-            model = rememberArtModel(track?.artwork),
+            model = rememberArtModel(track?.artwork, trim = true),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
@@ -1337,18 +1335,11 @@ fun TrackRow(
 ) {
     val current = LocalCurrentUri.current
     val playing = current != null && current == track.uri
-    val src = remember { MutableInteractionSource() }
-    val pressed by src.collectIsPressedAsState()
-    val scale by animateFloatAsState(targetValue = if (pressed) 0.98f else 1f, label = "pressRow")
 
     Row(
         Modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clickable(interactionSource = src, indication = null, onClick = onClick)
+            .clickable(onClick = onClick)
             .padding(vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1365,11 +1356,7 @@ fun TrackRow(
             model = rememberArtModel(track.artwork),
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(56.dp)
-                .shadow(6.dp, RoundedCornerShape(12.dp))
-                .clip(RoundedCornerShape(12.dp))
-                .background(Card)
+            modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(Card)
         )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -1499,7 +1486,7 @@ fun FullPlayer(
 
     Box(Modifier.fillMaxSize()) {
         AsyncImage(
-            model = rememberArtModel(now.artwork),
+            model = rememberArtModel(now.artwork, trim = true),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize().blur(90.dp)
@@ -1532,7 +1519,7 @@ fun FullPlayer(
             Spacer(Modifier.height(16.dp))
 
             AsyncImage(
-                model = rememberArtModel(now.artwork),
+                model = rememberArtModel(now.artwork, trim = true),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

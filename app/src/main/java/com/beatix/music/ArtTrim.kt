@@ -50,18 +50,19 @@ class BlackBarTrim : Transformation {
     }
 }
 
-// Compose mein AsyncImage ke model ke liye request (trim ke saath)
+// Compose mein AsyncImage ke model ke liye request.
+// trim = true sirf bade artwork (hero, full player) ke liye, lists mein nahi (performance).
 @androidx.compose.runtime.Composable
-fun rememberArtModel(url: String?): Any? {
+fun rememberArtModel(url: String?, trim: Boolean = false): Any? {
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    return androidx.compose.runtime.remember(url) {
+    return androidx.compose.runtime.remember(url, trim) {
         url?.let {
-            ImageRequest.Builder(ctx)
+            val b = ImageRequest.Builder(ctx)
                 .data(it)
                 .allowHardware(false)
-                .transformations(BlackBarTrim())
                 .crossfade(true)
-                .build()
+            if (trim) b.transformations(BlackBarTrim())
+            b.build()
         }
     }
 }
