@@ -11,8 +11,28 @@ data class Track(
     val title: String,
     val artist: String,
     val duration: String,
-    val artwork: String
-)
+    val artwork: String?,
+    val uri: String
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("title", title)
+        .put("artist", artist)
+        .put("duration", duration)
+        .put("artwork", artwork ?: JSONObject.NULL)
+        .put("uri", uri)
+
+    companion object {
+        fun fromJson(o: JSONObject): Track = Track(
+            id = o.optString("id"),
+            title = o.optString("title"),
+            artist = o.optString("artist"),
+            duration = o.optString("duration"),
+            artwork = if (o.isNull("artwork")) null else o.optString("artwork"),
+            uri = o.optString("uri")
+        )
+    }
+}
 
 object SparrowApi {
     private const val BASE = "https://apisparrow.site"
@@ -27,7 +47,7 @@ object SparrowApi {
         val url = "$BASE/sparrow/search?q=${URLEncoder.encode(q, "UTF-8")}&limit=$limit"
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", "BEATIX/2.0 (Android)")
+            .header("User-Agent", "BEATIX/3.0 (Android)")
             .build()
 
         http.newCall(request).execute().use { response ->
@@ -54,7 +74,8 @@ object SparrowApi {
                         .ifBlank { item.optString("author") }
                         .ifBlank { "Unknown artist" },
                     duration = duration,
-                    artwork = pickThumb(item) ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+                    artwork = pickThumb(item) ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg",
+                    uri = streamUrl(id)
                 )
             }.distinctBy { it.id }
         }
