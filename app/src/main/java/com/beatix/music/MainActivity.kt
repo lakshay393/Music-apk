@@ -8,17 +8,25 @@ import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -40,12 +48,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -82,6 +93,9 @@ private val BeatixColors = darkColorScheme(
     onBackground = Color.White,
     onSurface = Color.White
 )
+
+// Currently playing track ka uri, poori app mein TrackRow ko highlight karne ke liye
+val LocalCurrentUri = compositionLocalOf<String?> { null }
 
 data class NowPlaying(
     val hasItem: Boolean = false,
@@ -229,6 +243,7 @@ fun rememberArtTint(url: String?): Color {
             val req = ImageRequest.Builder(ctx)
                 .data(url)
                 .allowHardware(false)
+                .transformations(BlackBarTrim())
                 .size(200)
                 .build()
             val result = ImageLoader(ctx).execute(req)
@@ -257,6 +272,7 @@ fun BeatixApp() {
             unselectedTextColor = Muted
         )
 
+        var splash by remember { mutableStateOf(true) }
         var tab by remember { mutableIntStateOf(0) }
         var showFull by remember { mutableStateOf(false) }
         var trending by remember { mutableStateOf<List<Track>>(emptyList()) }
@@ -265,6 +281,7 @@ fun BeatixApp() {
         var results by remember { mutableStateOf<List<Track>>(emptyList()) }
         var searching by remember { mutableStateOf(false) }
         var message by remember { mutableStateOf<String?>(null) }
+        var searches by remember { mutableStateOf(Store.searchHistory(ctx)) }
         var favorites by remember { mutableStateOf(Store.favorites(ctx)) }
         var history by remember { mutableStateOf(Store.history(ctx)) }
         var playlists by remember { mutableStateOf(Store.playlists(ctx)) }
@@ -273,18 +290,24 @@ fun BeatixApp() {
         var addTrack by remember { mutableStateOf<Track?>(null) }
         var sleepMin by remember { mutableIntStateOf(0) }
         var sleepUntil by remember { mutableStateOf<Long?>(null) }
-        var boost by remember { mutableStateOf(Store.boostOn(ctx)) }
 
         val audioLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestPermission()
         ) { granted -> hasAudio = granted }
 
-        LaunchedEffect(Unit) {
-            trending = withContext(Dispatchers.IO) {
-                runCatching { SparrowApi.search("trending hindi songs") }.getOrDefault(emptyList())
+        LaunchedEffect(Unit) { delay(3500); splash = false }
+
+        fun loadTrending() {
+            trendingLoaded = false
+            scope.launch {
+                trending = withContext(Dispatchers.IO) {
+                    runCatching { SparrowApi.search("trending hindi songs") }.getOrDefault(emptyList())
+                }
+                trendingLoaded = true
             }
-            trendingLoaded = true
         }
+
+        LaunchedEffect(Unit) { loadTrending() }
 
         LaunchedEffect(hasAudio) {
             if (hasAudio) {
@@ -300,24 +323,12 @@ fun BeatixApp() {
             sleepMin = 0
         }
 
-        LaunchedEffect(controller) {
-            controller?.sendCustomCommand(
-                PlaybackService.BOOST_CMD,
-                Bundle().apply { putBoolean("on", boost) }
-            )
-        }
-
-        fun toggleBoost() {
-            boost = !boost
-            Store.setBoost(ctx, boost)
-            controller?.sendCustomCommand(
-                PlaybackService.BOOST_CMD,
-                Bundle().apply { putBoolean("on", boost) }
-            )
-        }
-
         fun playList(list: List<Track>, index: Int, shuffle: Boolean = false) {
-            val c = controller ?: return
+            val c = controller
+            if (c == null) {
+                Toast.makeText(ctx, "Player is getting ready, try again in a moment", Toast.LENGTH_SHORT).show()
+                return
+            }
             if (list.isEmpty() || index !in list.indices) return
             c.setMediaItems(list.map { it.toMediaItem() }, index, 0L)
             c.shuffleModeEnabled = shuffle
@@ -351,16 +362,21 @@ fun BeatixApp() {
             sleepUntil = if (sleepMin == 0) null else System.currentTimeMillis() + sleepMin * 60_000L
         }
 
-        fun runSearch() {
-            if (query.isBlank()) return
+        fun runSearch(term: String) {
+            val clean = term.trim()
+            if (clean.isBlank()) return
+            query = clean
+            Store.addSearch(ctx, clean)
+            searches = Store.searchHistory(ctx)
             searching = true
             message = null
+            results = emptyList()
             scope.launch {
                 try {
-                    results = withContext(Dispatchers.IO) { SparrowApi.search(query.trim()) }
-                    if (results.isEmpty()) message = "Koi gaana nahi mila, kuch aur try karo."
+                    results = withContext(Dispatchers.IO) { SparrowApi.search(clean) }
+                    if (results.isEmpty()) message = "No songs found. Try a different search."
                 } catch (e: Exception) {
-                    message = "Search fail hua, internet check karo."
+                    message = "Search failed. Check your connection and try again."
                 } finally {
                     searching = false
                 }
@@ -369,112 +385,192 @@ fun BeatixApp() {
 
         BackHandler(enabled = showFull) { showFull = false }
 
-        Box(Modifier.fillMaxSize().background(Bg)) {
-            Column(Modifier.fillMaxSize().statusBarsPadding()) {
-                Box(Modifier.weight(1f)) {
-                    when (tab) {
-                        0 -> HomeScreen(
-                            trending = trending,
-                            loaded = trendingLoaded,
-                            onPlay = { index -> playList(trending, index) },
-                            onAdd = { addTrack = it }
+        CompositionLocalProvider(LocalCurrentUri provides now.track?.uri) {
+            Box(Modifier.fillMaxSize().background(Bg)) {
+                Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                    Box(Modifier.weight(1f)) {
+                        when (tab) {
+                            0 -> HomeScreen(
+                                trending = trending,
+                                loaded = trendingLoaded,
+                                history = history,
+                                onRetry = { loadTrending() },
+                                onPlay = { index -> playList(trending, index) },
+                                onPlayHistory = { index -> playList(history, index) },
+                                onAdd = { addTrack = it }
+                            )
+                            1 -> SearchScreen(
+                                query = query,
+                                onQuery = { query = it },
+                                onSubmit = { runSearch(query) },
+                                searches = searches,
+                                onPickSearch = { runSearch(it) },
+                                onClearSearches = {
+                                    Store.clearSearches(ctx)
+                                    searches = emptyList()
+                                },
+                                results = results,
+                                searching = searching,
+                                message = message,
+                                onPlay = { index -> playList(results, index) },
+                                onAdd = { addTrack = it }
+                            )
+                            else -> LibraryScreen(
+                                favorites = favorites,
+                                history = history,
+                                localSongs = localSongs,
+                                playlists = playlists,
+                                hasAudioPermission = hasAudio,
+                                onRequestAudio = { audioLauncher.launch(audioPermission()) },
+                                onPlay = { list, index, shuffle -> playList(list, index, shuffle) },
+                                onAdd = { addTrack = it },
+                                onCreatePlaylist = { name ->
+                                    Store.createPlaylist(ctx, name)
+                                    refreshPlaylists()
+                                },
+                                onDeletePlaylist = { id ->
+                                    Store.deletePlaylist(ctx, id)
+                                    refreshPlaylists()
+                                },
+                                onRemoveFromPlaylist = { id, track ->
+                                    Store.removeFromPlaylist(ctx, id, track)
+                                    refreshPlaylists()
+                                }
+                            )
+                        }
+                    }
+
+                    if (now.hasItem) {
+                        MiniPlayer(
+                            now = now,
+                            onToggle = { togglePlay() },
+                            onOpen = { showFull = true }
                         )
-                        1 -> SearchScreen(
-                            query = query,
-                            onQuery = { query = it },
-                            onSearch = { runSearch() },
-                            results = results,
-                            searching = searching,
-                            message = message,
-                            onPlay = { index -> playList(results, index) },
-                            onAdd = { addTrack = it }
+                    }
+
+                    NavigationBar(containerColor = Black) {
+                        NavigationBarItem(
+                            selected = tab == 0,
+                            onClick = { tab = 0 },
+                            icon = { Icon(Icons.Default.Home, null) },
+                            label = { Text("Home") },
+                            colors = navColors
                         )
-                        else -> LibraryScreen(
-                            favorites = favorites,
-                            history = history,
-                            localSongs = localSongs,
-                            playlists = playlists,
-                            hasAudioPermission = hasAudio,
-                            onRequestAudio = { audioLauncher.launch(audioPermission()) },
-                            onPlay = { list, index, shuffle -> playList(list, index, shuffle) },
-                            onAdd = { addTrack = it },
-                            onCreatePlaylist = { name ->
-                                Store.createPlaylist(ctx, name)
-                                refreshPlaylists()
-                            },
-                            onDeletePlaylist = { id ->
-                                Store.deletePlaylist(ctx, id)
-                                refreshPlaylists()
-                            },
-                            onRemoveFromPlaylist = { id, track ->
-                                Store.removeFromPlaylist(ctx, id, track)
-                                refreshPlaylists()
-                            }
+                        NavigationBarItem(
+                            selected = tab == 1,
+                            onClick = { tab = 1 },
+                            icon = { Icon(Icons.Default.Search, null) },
+                            label = { Text("Search") },
+                            colors = navColors
+                        )
+                        NavigationBarItem(
+                            selected = tab == 2,
+                            onClick = { tab = 2 },
+                            icon = { Icon(Icons.Default.LibraryMusic, null) },
+                            label = { Text("Library") },
+                            colors = navColors
                         )
                     }
                 }
 
-                if (now.hasItem) {
-                    MiniPlayer(
+                if (showFull && now.hasItem) {
+                    val liked = now.track?.let { t -> favorites.any { it.uri == t.uri } } ?: false
+                    FullPlayer(
                         now = now,
-                        onToggle = { togglePlay() },
-                        onOpen = { showFull = true }
+                        controller = controller,
+                        isFav = liked,
+                        sleepMin = sleepMin,
+                        onFav = { now.track?.let { toggleFav(it) } },
+                        onAdd = { now.track?.let { addTrack = it } },
+                        onSleep = { cycleSleep() },
+                        onClose = { showFull = false }
                     )
                 }
 
-                NavigationBar(containerColor = Black) {
-                    NavigationBarItem(
-                        selected = tab == 0,
-                        onClick = { tab = 0 },
-                        icon = { Icon(Icons.Default.Home, null) },
-                        label = { Text("Home") },
-                        colors = navColors
-                    )
-                    NavigationBarItem(
-                        selected = tab == 1,
-                        onClick = { tab = 1 },
-                        icon = { Icon(Icons.Default.Search, null) },
-                        label = { Text("Search") },
-                        colors = navColors
-                    )
-                    NavigationBarItem(
-                        selected = tab == 2,
-                        onClick = { tab = 2 },
-                        icon = { Icon(Icons.Default.LibraryMusic, null) },
-                        label = { Text("Library") },
-                        colors = navColors
+                addTrack?.let { track ->
+                    AddToPlaylistDialog(
+                        playlists = playlists,
+                        onPick = { playlist ->
+                            Store.addToPlaylist(ctx, playlist.id, track)
+                            refreshPlaylists()
+                            addTrack = null
+                        },
+                        onDismiss = { addTrack = null }
                     )
                 }
-            }
 
-            if (showFull && now.hasItem) {
-                val liked = now.track?.let { t -> favorites.any { it.uri == t.uri } } ?: false
-                FullPlayer(
-                    now = now,
-                    controller = controller,
-                    isFav = liked,
-                    sleepMin = sleepMin,
-                    onFav = { now.track?.let { toggleFav(it) } },
-                    onAdd = { now.track?.let { addTrack = it } },
-                    onSleep = { cycleSleep() },
-                    boostOn = boost,
-                    onBoost = { toggleBoost() },
-                    onClose = { showFull = false }
-                )
-            }
-
-            addTrack?.let { track ->
-                AddToPlaylistDialog(
-                    playlists = playlists,
-                    onPick = { playlist ->
-                        Store.addToPlaylist(ctx, playlist.id, track)
-                        refreshPlaylists()
-                        addTrack = null
-                    },
-                    onDismiss = { addTrack = null }
-                )
+                AnimatedVisibility(
+                    visible = splash,
+                    modifier = Modifier.fillMaxSize(),
+                    exit = fadeOut(animationSpec = tween(600))
+                ) {
+                    SplashScreen()
+                }
             }
         }
+    }
+}
+
+@Composable
+fun SplashScreen() {
+    var show by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(150)
+        show = true
+    }
+    val logoScale by animateFloatAsState(
+        targetValue = if (show) 1f else 0.5f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessLow),
+        label = "logo"
+    )
+    val titleAlpha by animateFloatAsState(
+        targetValue = if (show) 1f else 0f,
+        animationSpec = tween(durationMillis = 900, delayMillis = 400),
+        label = "title"
+    )
+    val subAlpha by animateFloatAsState(
+        targetValue = if (show) 1f else 0f,
+        animationSpec = tween(durationMillis = 900, delayMillis = 900),
+        label = "sub"
+    )
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Bg),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            Modifier
+                .size(124.dp)
+                .graphicsLayer {
+                    scaleX = logoScale
+                    scaleY = logoScale
+                }
+                .shadow(20.dp, CircleShape)
+                .clip(CircleShape)
+                .background(Green),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.MusicNote, null, tint = Black, modifier = Modifier.size(70.dp))
+        }
+        Spacer(Modifier.height(28.dp))
+        Text(
+            "BEATIX",
+            color = Color.White,
+            fontSize = 34.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 6.sp,
+            modifier = Modifier.graphicsLayer { alpha = titleAlpha }
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "by Lakshay",
+            color = Muted,
+            fontSize = 14.sp,
+            modifier = Modifier.graphicsLayer { alpha = subAlpha }
+        )
     }
 }
 
@@ -486,7 +582,97 @@ fun SectionTitle(text: String) {
 @Composable
 fun AddButton(onClick: () -> Unit) {
     IconButton(onClick = onClick) {
-        Icon(Icons.Default.PlaylistAdd, "Playlist mein add karo", tint = Muted)
+        Icon(Icons.Default.PlaylistAdd, "Add to playlist", tint = Muted)
+    }
+}
+
+@Composable
+fun RetryButton(onClick: () -> Unit) {
+    OutlinedButton(onClick = onClick) {
+        Icon(Icons.Default.Refresh, null)
+        Spacer(Modifier.width(6.dp))
+        Text("Try again")
+    }
+}
+
+@Composable
+fun EmptyState(
+    icon: ImageVector,
+    title: String,
+    body: String,
+    action: (@Composable () -> Unit)? = null
+) {
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            Modifier.size(84.dp).clip(CircleShape).background(Surface2),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, null, tint = Green, modifier = Modifier.size(40.dp))
+        }
+        Spacer(Modifier.height(16.dp))
+        Text(
+            title,
+            color = Color.White,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(body, color = Muted, fontSize = 14.sp, textAlign = TextAlign.Center)
+        if (action != null) {
+            Spacer(Modifier.height(16.dp))
+            action()
+        }
+    }
+}
+
+@Composable
+fun ShimmerList(rows: Int) {
+    val transition = rememberInfiniteTransition(label = "shimmer")
+    val alpha by transition.animateFloat(
+        initialValue = 0.2f,
+        targetValue = 0.55f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "shimmerAlpha"
+    )
+    Column {
+        repeat(rows) {
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.White.copy(alpha = alpha))
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(0.7f)
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.White.copy(alpha = alpha))
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        Modifier
+                            .fillMaxWidth(0.4f)
+                            .height(12.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.White.copy(alpha = alpha))
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -494,7 +680,10 @@ fun AddButton(onClick: () -> Unit) {
 fun HomeScreen(
     trending: List<Track>,
     loaded: Boolean,
+    history: List<Track>,
+    onRetry: () -> Unit,
     onPlay: (Int) -> Unit,
+    onPlayHistory: (Int) -> Unit,
     onAdd: (Track) -> Unit
 ) {
     Box(
@@ -506,8 +695,24 @@ fun HomeScreen(
             item {
                 Text(greeting(), color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
                 Spacer(Modifier.height(4.dp))
-                Text("Aaj kya sunna hai?", color = Muted, fontSize = 14.sp)
+                Text("What do you want to listen to?", color = Muted, fontSize = 14.sp)
                 Spacer(Modifier.height(26.dp))
+            }
+
+            if (history.isNotEmpty()) {
+                item {
+                    SectionTitle("Recently played")
+                    Spacer(Modifier.height(12.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        itemsIndexed(history.take(10)) { i, track ->
+                            TrendCard(track) { onPlayHistory(i) }
+                        }
+                    }
+                    Spacer(Modifier.height(28.dp))
+                }
+            }
+
+            item {
                 SectionTitle("Trending now")
                 Spacer(Modifier.height(12.dp))
             }
@@ -519,9 +724,11 @@ fun HomeScreen(
                     ) {
                         CircularProgressIndicator(color = Green)
                     }
-                    trending.isEmpty() -> Text(
-                        "Abhi trending nahi mila. Internet check karo ya Search use karo.",
-                        color = Muted
+                    trending.isEmpty() -> EmptyState(
+                        icon = Icons.Default.Info,
+                        title = "Couldn't load trending songs",
+                        body = "Check your internet connection and try again.",
+                        action = { RetryButton(onRetry) }
                     )
                     else -> LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         itemsIndexed(trending.take(10)) { i, track ->
@@ -530,10 +737,14 @@ fun HomeScreen(
                     }
                 }
             }
+
             item {
                 Spacer(Modifier.height(30.dp))
                 SectionTitle("Popular songs")
                 Spacer(Modifier.height(8.dp))
+            }
+            if (!loaded) {
+                item { ShimmerList(5) }
             }
             itemsIndexed(trending) { i, track ->
                 TrackRow(track, number = i + 1, trailing = { AddButton { onAdd(track) } }) {
@@ -548,7 +759,10 @@ fun HomeScreen(
 fun SearchScreen(
     query: String,
     onQuery: (String) -> Unit,
-    onSearch: () -> Unit,
+    onSubmit: () -> Unit,
+    searches: List<String>,
+    onPickSearch: (String) -> Unit,
+    onClearSearches: () -> Unit,
     results: List<Track>,
     searching: Boolean,
     message: String?,
@@ -564,7 +778,7 @@ fun SearchScreen(
             onValueChange = onQuery,
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            placeholder = { Text("Gaane, artist dhoondo", color = Color(0xFF6A6A6A)) },
+            placeholder = { Text("Find songs or artists", color = Color(0xFF6A6A6A)) },
             leadingIcon = { Icon(Icons.Default.Search, null, tint = Color.Black) },
             shape = RoundedCornerShape(12.dp),
             colors = TextFieldDefaults.colors(
@@ -576,19 +790,45 @@ fun SearchScreen(
                 unfocusedIndicatorColor = Color.Transparent
             ),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { onSearch() })
+            keyboardActions = KeyboardActions(onSearch = { onSubmit() })
         )
 
         Spacer(Modifier.height(14.dp))
 
         when {
-            searching -> Box(
-                Modifier.fillMaxWidth().padding(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(color = Green)
+            searching -> ShimmerList(5)
+            message != null -> EmptyState(
+                icon = Icons.Default.Info,
+                title = "Nothing to show",
+                body = message,
+                action = { RetryButton(onSubmit) }
+            )
+            results.isEmpty() -> {
+                if (searches.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Recent searches", color = Color.White, fontWeight = FontWeight.Bold)
+                        TextButton(onClick = onClearSearches) {
+                            Text("Clear", color = Muted)
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(searches) { s ->
+                            AssistChip(onClick = { onPickSearch(s) }, label = { Text(s) })
+                        }
+                    }
+                } else {
+                    EmptyState(
+                        icon = Icons.Default.Search,
+                        title = "Search for music",
+                        body = "Try a song name, an artist, or a movie."
+                    )
+                }
             }
-            message != null -> Text(message, color = Muted)
             else -> LazyColumn(Modifier.weight(1f)) {
                 itemsIndexed(results) { i, track ->
                     TrackRow(track, trailing = { AddButton { onAdd(track) } }) { onPlay(i) }
@@ -667,17 +907,36 @@ fun LibraryScreen(
                 else -> localSongs
             }
             when {
-                section == 3 && !hasAudioPermission -> {
-                    Text("Phone ke gaane dikhane ke liye access do.", color = Muted)
-                    Spacer(Modifier.height(10.dp))
-                    Button(
-                        onClick = onRequestAudio,
-                        colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Black)
-                    ) {
-                        Text("Allow access")
+                section == 3 && !hasAudioPermission -> EmptyState(
+                    icon = Icons.Default.MusicNote,
+                    title = "Allow access to your songs",
+                    body = "BEATIX needs permission to show the songs saved on your phone.",
+                    action = {
+                        Button(
+                            onClick = onRequestAudio,
+                            colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Black)
+                        ) {
+                            Text("Allow access")
+                        }
                     }
+                )
+                list.isEmpty() -> when (section) {
+                    0 -> EmptyState(
+                        icon = Icons.Default.FavoriteBorder,
+                        title = "No liked songs yet",
+                        body = "Tap the heart on the player to save songs here."
+                    )
+                    2 -> EmptyState(
+                        icon = Icons.Default.PlayArrow,
+                        title = "Nothing played yet",
+                        body = "Songs you play will show up here."
+                    )
+                    else -> EmptyState(
+                        icon = Icons.Default.MusicNote,
+                        title = "No songs found",
+                        body = "Songs saved on this phone will appear here."
+                    )
                 }
-                list.isEmpty() -> Text("Abhi kuch nahi hai yahan.", color = Muted)
                 else -> LazyColumn(Modifier.weight(1f)) {
                     itemsIndexed(list) { i, track ->
                         TrackRow(track, trailing = { AddButton { onAdd(track) } }) {
@@ -706,12 +965,16 @@ fun PlaylistsSection(
         ) {
             Icon(Icons.Default.Add, null)
             Spacer(Modifier.width(6.dp))
-            Text("Nayi playlist")
+            Text("New playlist")
         }
         Spacer(Modifier.height(12.dp))
 
         if (playlists.isEmpty()) {
-            Text("Abhi koi playlist nahi. Ek banao!", color = Muted)
+            EmptyState(
+                icon = Icons.Default.QueueMusic,
+                title = "No playlists yet",
+                body = "Create your first playlist and start building your own collection."
+            )
         } else {
             LazyColumn {
                 items(playlists) { p ->
@@ -734,7 +997,7 @@ fun PlaylistsSection(
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Text(p.name, color = Color.White, fontWeight = FontWeight.SemiBold)
-                            Text("${p.tracks.size} gaane", color = Muted, fontSize = 13.sp)
+                            Text("${p.tracks.size} songs", color = Muted, fontSize = 13.sp)
                         }
                     }
                 }
@@ -764,7 +1027,7 @@ fun PlaylistDetail(
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) {
-                Icon(Icons.Default.ArrowBack, "Wapas", tint = Color.White)
+                Icon(Icons.Default.ArrowBack, "Back", tint = Color.White)
             }
             Column(Modifier.weight(1f)) {
                 Text(
@@ -775,10 +1038,10 @@ fun PlaylistDetail(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text("${playlist.tracks.size} gaane", color = Muted, fontSize = 13.sp)
+                Text("${playlist.tracks.size} songs", color = Muted, fontSize = 13.sp)
             }
             IconButton(onClick = onDelete) {
-                Icon(Icons.Default.Delete, "Playlist delete karo", tint = Muted)
+                Icon(Icons.Default.Delete, "Delete playlist", tint = Muted)
             }
         }
 
@@ -807,7 +1070,11 @@ fun PlaylistDetail(
         Spacer(Modifier.height(12.dp))
 
         if (playlist.tracks.isEmpty()) {
-            Text("Ye playlist khaali hai. Gaane ke aage ⋮ wala + dabake add karo.", color = Muted)
+            EmptyState(
+                icon = Icons.Default.QueueMusic,
+                title = "This playlist is empty",
+                body = "Tap the + icon next to any song to add it here."
+            )
         } else {
             LazyColumn(Modifier.weight(1f)) {
                 itemsIndexed(playlist.tracks) { i, track ->
@@ -815,7 +1082,7 @@ fun PlaylistDetail(
                         track,
                         trailing = {
                             IconButton(onClick = { onRemove(track) }) {
-                                Icon(Icons.Default.Close, "Hatao", tint = Muted)
+                                Icon(Icons.Default.Close, "Remove", tint = Muted)
                             }
                         }
                     ) { onPlay(playlist.tracks, i, false) }
@@ -831,18 +1098,18 @@ fun CreatePlaylistDialog(onCreate: (String) -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
-        title = { Text("Nayi playlist", color = Color.White) },
+        title = { Text("New playlist", color = Color.White) },
         text = {
             TextField(
                 value = name,
                 onValueChange = { name = it },
                 singleLine = true,
-                placeholder = { Text("Naam likho") }
+                placeholder = { Text("Playlist name") }
             )
         },
         confirmButton = {
             TextButton(onClick = { if (name.isNotBlank()) onCreate(name.trim()) }) {
-                Text("Banao", color = Green)
+                Text("Create", color = Green)
             }
         },
         dismissButton = {
@@ -860,10 +1127,10 @@ fun AddToPlaylistDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
-        title = { Text("Playlist mein add karo", color = Color.White) },
+        title = { Text("Add to playlist", color = Color.White) },
         text = {
             if (playlists.isEmpty()) {
-                Text("Pehle Library mein playlist banao.", color = Muted)
+                Text("Create a playlist in Library first.", color = Muted)
             } else {
                 Column {
                     playlists.forEach { p ->
@@ -875,7 +1142,7 @@ fun AddToPlaylistDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Band karo", color = Green) }
+            TextButton(onClick = onDismiss) { Text("Close", color = Green) }
         }
     )
 }
@@ -884,7 +1151,7 @@ fun AddToPlaylistDialog(
 fun TrendCard(track: Track, onClick: () -> Unit) {
     Column(Modifier.width(150.dp).clickable(onClick = onClick)) {
         AsyncImage(
-            model = track.artwork,
+            model = rememberArtModel(track.artwork),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -918,15 +1185,24 @@ fun TrackRow(
     trailing: (@Composable () -> Unit)? = null,
     onClick: () -> Unit
 ) {
+    val current = LocalCurrentUri.current
+    val playing = current != null && current == track.uri
+
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (number != null) {
-            Text("$number", color = Muted, fontSize = 14.sp, modifier = Modifier.width(26.dp))
+            Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
+                if (playing) {
+                    Icon(Icons.Default.Equalizer, null, tint = Green, modifier = Modifier.size(18.dp))
+                } else {
+                    Text("$number", color = Muted, fontSize = 14.sp)
+                }
+            }
         }
         AsyncImage(
-            model = track.artwork,
+            model = rememberArtModel(track.artwork),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(Card)
@@ -935,7 +1211,7 @@ fun TrackRow(
         Column(Modifier.weight(1f)) {
             Text(
                 track.title,
-                color = Color.White,
+                color = if (playing) Green else Color.White,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -955,6 +1231,8 @@ fun TrackRow(
 
 @Composable
 fun MiniPlayer(now: NowPlaying, onToggle: () -> Unit, onOpen: () -> Unit) {
+    var dragged by remember { mutableStateOf(0f) }
+
     Column(
         Modifier
             .fillMaxWidth()
@@ -962,13 +1240,24 @@ fun MiniPlayer(now: NowPlaying, onToggle: () -> Unit, onOpen: () -> Unit) {
             .clip(RoundedCornerShape(12.dp))
             .background(Surface2)
             .clickable(onClick = onOpen)
+            .pointerInput(onOpen) {
+                detectVerticalDragGestures(
+                    onDragStart = { dragged = 0f },
+                    onDragEnd = { if (dragged < -60f) onOpen() },
+                    onDragCancel = { dragged = 0f },
+                    onVerticalDrag = { change, amount ->
+                        change.consume()
+                        dragged += amount
+                    }
+                )
+            }
     ) {
         Row(
             Modifier.fillMaxWidth().padding(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             AsyncImage(
-                model = now.artwork,
+                model = rememberArtModel(now.artwork),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.size(46.dp).clip(RoundedCornerShape(8.dp)).background(Card)
@@ -1019,11 +1308,10 @@ fun FullPlayer(
     onFav: () -> Unit,
     onAdd: () -> Unit,
     onSleep: () -> Unit,
-    boostOn: Boolean,
-    onBoost: () -> Unit,
     onClose: () -> Unit
 ) {
     var drag by remember { mutableStateOf<Float?>(null) }
+    var swipeDown by remember { mutableStateOf(0f) }
     val haptic = LocalHapticFeedback.current
     val max = if (now.duration > 0) now.duration.toFloat() else 1f
     val tint = rememberArtTint(now.artwork)
@@ -1055,7 +1343,7 @@ fun FullPlayer(
                 Icon(Icons.Default.KeyboardArrowDown, "Close", tint = Color.White)
             }
             Spacer(Modifier.weight(1f))
-            Text("PLAYING FROM BEATIX", color = Muted, fontSize = 11.sp, letterSpacing = 1.5.sp)
+            Text("NOW PLAYING", color = Muted, fontSize = 11.sp, letterSpacing = 1.5.sp)
             Spacer(Modifier.weight(1f))
             Spacer(Modifier.size(48.dp))
         }
@@ -1063,7 +1351,7 @@ fun FullPlayer(
         Spacer(Modifier.height(16.dp))
 
         AsyncImage(
-            model = now.artwork,
+            model = rememberArtModel(now.artwork),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -1072,6 +1360,17 @@ fun FullPlayer(
                 .graphicsLayer {
                     scaleX = artScale
                     scaleY = artScale
+                }
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragStart = { swipeDown = 0f },
+                        onDragEnd = { if (swipeDown > 120f) onClose() },
+                        onDragCancel = { swipeDown = 0f },
+                        onVerticalDrag = { change, amount ->
+                            change.consume()
+                            swipeDown += amount
+                        }
+                    )
                 }
                 .shadow(24.dp, RoundedCornerShape(16.dp))
                 .clip(RoundedCornerShape(16.dp))
@@ -1213,16 +1512,6 @@ fun FullPlayer(
                     if (sleepMin > 0) "${sleepMin}m" else "Sleep",
                     color = if (sleepMin > 0) Green else Muted
                 )
-            }
-            TextButton(onClick = onBoost) {
-                Icon(
-                    Icons.Default.Equalizer,
-                    null,
-                    tint = if (boostOn) Green else Muted,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(if (boostOn) "Bass on" else "Bass", color = if (boostOn) Green else Muted)
             }
             TextButton(onClick = onAdd) {
                 Icon(Icons.Default.PlaylistAdd, null, tint = Muted, modifier = Modifier.size(18.dp))

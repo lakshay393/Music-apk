@@ -12,8 +12,8 @@ android {
         applicationId = "com.beatix.music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "5.0"
+        versionCode = 9
+        versionName = "9.0"
     }
 
     buildFeatures { compose = true }
@@ -38,6 +38,5 @@ dependencies {
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.palette:palette:1.0.0")
-    implementation("com.google.guava:guava:33.3.1-android")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

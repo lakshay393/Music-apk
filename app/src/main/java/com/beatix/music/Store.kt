@@ -28,6 +28,7 @@ object Store {
     private const val FAV = "favorites"
     private const val HISTORY = "history"
     private const val PLAYLISTS = "playlists"
+    private const val SEARCHES = "searches"
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -92,9 +93,21 @@ object Store {
         })
     }
 
-    fun boostOn(ctx: Context): Boolean = prefs(ctx).getBoolean("boost", false)
+    fun searchHistory(ctx: Context): List<String> {
+        val raw = prefs(ctx).getString(SEARCHES, null) ?: return emptyList()
+        val arr = JSONArray(raw)
+        return List(arr.length()) { arr.getString(it) }
+    }
 
-    fun setBoost(ctx: Context, on: Boolean) {
-        prefs(ctx).edit().putBoolean("boost", on).apply()
+    fun addSearch(ctx: Context, term: String) {
+        val list = searchHistory(ctx).filterNot { it.equals(term, ignoreCase = true) }.toMutableList()
+        list.add(0, term)
+        val arr = JSONArray()
+        list.take(8).forEach { arr.put(it) }
+        prefs(ctx).edit().putString(SEARCHES, arr.toString()).apply()
+    }
+
+    fun clearSearches(ctx: Context) {
+        prefs(ctx).edit().remove(SEARCHES).apply()
     }
 }
